@@ -1,15 +1,18 @@
 const assert=require('node:assert/strict');const fs=require('node:fs');const path=require('node:path');const os=require('node:os');const {InterviewController}=require('../src/core/controller.cjs');const {NativeSpeech}=require('../src/core/speech.cjs');const {Store,toMarkdown}=require('../src/core/store.cjs');
+const {trackTestThreads}=require('./test-threads.cjs');
 const root=path.resolve(__dirname,'..');const directory=fs.mkdtempSync(path.join(os.tmpdir(),'interview-integration-'));const project=path.join(directory,'fixture-project');fs.mkdirSync(project);
 fs.writeFileSync(path.join(project,'README.md'),'# 自动验证专用项目：杉木库存\n\n这是一份用于测试面试应用读取能力的虚构项目，不是用户的真实经历。\n架构：Node.js + PostgreSQL + Redis。库存查询使用37秒TTL的缓存；库存写入先提交数据库事务，再删除缓存；订单事件使用事务outbox。\n候选人需要解释并发下缓存一致性、outbox重试和幂等性。\n');
 const app=new InterviewController({dataDirectory:path.join(directory,'data')});const speech=new NativeSpeech();const evidence={startedAt:new Date().toISOString(),checks:[],activity:[],limitations:['未使用人的麦克风输入；语音使用真实Windows组件对合成语音进行识别。','摄像头是否可用需要在用户设备上主动开启验证。']};
+const tracker=trackTestThreads(app.codex,path.join(root,'qa','integration-thread-cleanup.json'));
 app.on('event',event=>{if(event.type==='activity')evidence.activity.push(event.label);});
 async function main(){try{
  const info=await app.codex.connect();assert.ok(info.model);evidence.model={model:info.model,provider:info.provider,protocol:info.protocol,version:info.version};evidence.checks.push('真实 Codex app-server 初始化成功，沿用本机模型配置');
  const caps=await speech.start();assert.ok(caps.recognizers.some(r=>r.culture==='zh-CN'));assert.ok(caps.voices.some(v=>v.culture==='zh-CN'));evidence.checks.push('检测到本机中文语音识别与中文朗读');
  const wav=path.join(directory,'speech-selftest.wav');const selftest=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('语音自测超时')),30000);const listener=event=>{if(event.type==='selftest'){clearTimeout(timer);speech.off('event',listener);resolve(event);}else if(event.type==='speech-error'){clearTimeout(timer);speech.off('event',listener);reject(new Error(event.message));}};speech.on('event',listener);});
- await speech.command('selftest',{id:'integration',path:wav});const spoken=await selftest;assert.ok(spoken.wavBytes>1000);assert.ok(spoken.recognizedText.length>0);evidence.speech={recognizedText:spoken.recognizedText,wavBytes:spoken.wavBytes};evidence.checks.push('真实本地TTS生成WAV，真实本地ASR从WAV识别出中文');
+ await speech.command('selftest',{id:'integration',path:wav});const spoken=await selftest;assert.ok(spoken.wavBytes>1000);assert.match(spoken.recognizedText,/项目/);assert.match(spoken.recognizedText,/数据库/);evidence.speech={recognizedText:spoken.recognizedText,wavBytes:spoken.wavBytes};evidence.checks.push('真实本地TTS生成WAV，真实本地ASR一次返回WAV中停顿前后的中文');
  await app.invoke('settings/save',{projectPath:project,role:'后端开发工程师',company:'杉木科技',department:'平台工程部',stylePrompt:'开场简洁，优先追问技术取舍；每轮只问一个问题。',personalContext:'这是自动验证的虚构项目；练习解释缓存一致性。',speakEnabled:false});
  const interview=await app.invoke('session/start');assert.equal(interview.status,'active');assert.ok(interview.messages[0].text.length>10);assert.ok(evidence.activity.length>0,'Codex must actually use a tool to read the fixture project');evidence.firstQuestion=interview.messages[0].text;assert.equal(interview.settings.company,'杉木科技');assert.equal(interview.settings.department,'平台工程部');assert.equal(interview.settings.stylePrompt,'开场简洁，优先追问技术取舍；每轮只问一个问题。');evidence.checks.push('真实模型读取公司、部门和自定义风格后阅读项目并提出第一道问题');
+ await assert.rejects(app.invoke('session/delete',{id:interview.id}),/先结束当前面试/);
  const answer='这个练习项目中，我采用先提交数据库事务再删除缓存，查询缓存的TTL是37秒；并发情况下仍可能发生旧值回填，需要结合版本号或重试机制讨论。';
  await app.invoke('session/answer',{text:answer});assert.equal(app.current.messages.filter(m=>m.role==='user').length,1);assert.equal(app.current.messages.filter(m=>m.role==='assistant').length,2);evidence.followup=app.current.messages.at(-1).text;assert.notEqual(evidence.followup,evidence.firstQuestion);evidence.checks.push('回答后同一Codex会话继续追问，问答被实际保存');
  const finished=await app.invoke('session/finish');assert.equal(finished.status,'completed');assert.ok(finished.report.length>100);const restored=new Store(path.join(directory,'data')).session(finished.id);assert.equal(restored.report,finished.report);const report=toMarkdown(restored);assert.ok(report.includes(answer));fs.writeFileSync(path.join(root,'qa','integration-report.md'),report);evidence.checks.push('真实模型生成复盘，记录重启可读并能导出Markdown');
@@ -18,6 +21,7 @@ async function main(){try{
  app.store.saveSession(reviewSession);
  const generating=app.invoke('review/generate',{id:reviewSession.id});
  await assert.rejects(app.invoke('review/generate',{id:reviewSession.id}),/正在生成/);
+ await assert.rejects(app.invoke('session/delete',{id:reviewSession.id}),/正在生成核对或答疑/);
  const reviewed=await generating;assert.equal(reviewed.questionReview.status,'completed');assert.equal(reviewed.questionReview.items.length,3);assert.equal(reviewed.questionReview.items[0].verdict,'ok');assert.equal(reviewed.questionReview.items[1].verdict,'improve');assert.ok(reviewed.questionReview.items[1].issues.every(i=>reviewSession.messages[3].text.includes(i.quote)));assert.match(reviewed.questionReview.items[1].recommendedAnswer,/幂等|去重/);assert.equal(reviewed.questionReview.items[2].verdict,'unanswered');assert.equal(app.current.id,finished.id);assert.equal(app.current.report,finished.report);
  evidence.questionReview=reviewed.questionReview;evidence.checks.push('真实模型逐题区分正确、错误与未回答，错误逐字引用并给出包含幂等或去重方案的推荐回答；并发请求被阻止');
  // Deliberately change global settings to ensure coaching uses the selected historical snapshot.
@@ -27,9 +31,14 @@ async function main(){try{
  const follow=await app.invoke('review/ask',{id:reviewSession.id,questionId:'q-3',text:'接着你上一个例子，假如标记已处理失败会发生什么？用两三句话回答。'});assert.equal(follow.reviewChat.messages.length,4);assert.match(follow.reviewChat.messages.at(-1).text,/重复|重试|再次/);evidence.coaching=follow.reviewChat;evidence.checks.push('真实答疑知道所选题、原回答、历史公司的部门和37秒TTL，连续追问保留上下文，修改全局设置不污染旧场次');
  const reopened=new Store(path.join(directory,'data')).session(reviewSession.id);assert.deepEqual(reopened.reviewChat,follow.reviewChat);assert.equal(reopened.questionReview.items.length,3);assert.ok(toMarkdown(reopened).includes('## 逐问核对'));assert.ok(toMarkdown(reopened).includes(explanation));fs.writeFileSync(path.join(root,'qa','review-integration-report.md'),toMarkdown(reopened));
  // Publish a safe, fictitious fixture for isolated UI verification, never touching real user history.
- const uiDir=path.join(root,'qa','review-ui-data');const uiStore=new Store(uiDir);uiStore.saveSettings({...reviewSession.settings,projectPath:project,speakEnabled:false,autoSend:false});uiStore.saveSession(reopened);evidence.uiDataDirectory=uiDir;
+ const uiDir=path.join(root,'qa','review-ui-data');const uiStore=new Store(uiDir);uiStore.saveSettings({...reviewSession.settings,projectPath:project,speakEnabled:false});uiStore.saveSession(reopened);evidence.uiDataDirectory=uiDir;
  evidence.checks.push('核对和逐题答疑经真实JSON存储重新读取，原始问答、总体复盘和新结果共同导出');
  const before=await fs.promises.readFile(path.join(project,'README.md'),'utf8');assert.ok(before.includes('37秒TTL'));assert.equal(fs.readdirSync(project).length,1);evidence.checks.push('被面试项目没有新增或修改文件');
+ await app.invoke('session/delete',{id:reviewSession.id});await app.invoke('session/delete',{id:finished.id});
+ const afterDeletion=new Store(path.join(directory,'data'));assert.deepEqual(afterDeletion.sessions(),[]);assert.equal(app.current,null);
+ await assert.rejects(app.invoke('session/read',{id:reviewSession.id}),/没有找到/);await assert.rejects(app.invoke('session/export'),/没有可导出/);
+ evidence.checks.push('真实面试与核对生成期间禁止删除；完成后删除整场本地记录，重启读取为空且无法再导出');
+ await tracker.assertHidden();assert.ok(tracker.evidence.created.length>=4);assert.ok(tracker.evidence.created.every(thread=>thread.ephemeral===true));evidence.checks.push('面试、逐问核对与连续答疑线程均为临时线程，运行中没有进入Codex历史列表或产生rollout文件');
  evidence.success=true;console.log(JSON.stringify({passed:evidence.checks.length,failed:0,model:evidence.model,speech:evidence.speech,firstQuestion:evidence.firstQuestion,followup:evidence.followup},null,2));
- }finally{evidence.finishedAt=new Date().toISOString();fs.writeFileSync(path.join(root,'qa','integration-results.json'),JSON.stringify(evidence,null,2));speech.close();await app.codex.close();}}
+ }finally{speech.close();try{evidence.threadCleanup=await tracker.cleanup();}finally{evidence.finishedAt=new Date().toISOString();fs.writeFileSync(path.join(root,'qa','integration-results.json'),JSON.stringify(evidence,null,2));}}}
 main().catch(error=>{console.error(error.stack);process.exitCode=1;});

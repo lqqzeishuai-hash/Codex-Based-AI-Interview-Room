@@ -143,9 +143,13 @@ class CodexClient extends EventEmitter {
   async createThread({ cwd, instructions, sourceThreadId }) {
     await this.connect();
     const params = { cwd, sandbox: 'read-only', approvalPolicy: 'never', developerInstructions: instructions,
+      // Interview threads only need to live for this app-server connection. Keeping them
+      // ephemeral prevents Codex from adding every interview to its history/project UI,
+      // while cwd still gives the model the selected project as a read-only workspace.
+      ephemeral: true,
       config: { model_reasoning_effort: 'low', model_verbosity: 'low', web_search: 'disabled' } };
     const result = sourceThreadId
-      ? await this.request('thread/fork', { ...params, threadId: sourceThreadId })
+      ? await this.request('thread/fork', { ...params, threadId: sourceThreadId, excludeTurns: true })
       : await this.request('thread/start', params);
     return result.thread;
   }

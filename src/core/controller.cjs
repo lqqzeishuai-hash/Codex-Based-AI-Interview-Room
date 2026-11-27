@@ -45,6 +45,7 @@ class InterviewController extends EventEmitter {
       case 'session/interrupt': if (this.current) await this.codex.interrupt(this.current.threadId); return this.state();
       case 'session/history': return this.store.sessions();
       case 'session/read': return this.review.read(params.id);
+      case 'session/delete': return this.deleteSession(params.id);
       case 'review/pairs': return questionPairs(this.review.read(params.id));
       case 'review/generate': return this.review.generate(params.id);
       case 'review/ask': return this.review.ask(params);
@@ -52,6 +53,16 @@ class InterviewController extends EventEmitter {
       case 'session/export': { const session = params.id ? this.store.session(params.id) : this.current; if (!session) throw new Error('还没有可导出的面试记录。'); return { markdown: toMarkdown(session), filename: `面试复盘-${session.createdAt.slice(0,10)}.md` }; }
       default: throw new Error('不支持的操作。');
     }
+  }
+  deleteSession(id) {
+    // Validate first; removal is restricted to one local record.
+    this.store.sessionFile(id);
+    if (this.current?.id === id && (this.busy || this.current.status !== 'completed')) throw new Error('请先结束当前面试，再删除这场记录。');
+    if (this.review.job?.id === id) throw new Error('这场面试正在生成核对或答疑，请等待完成或停止生成后再删除。');
+    if (!this.store.deleteSession(id)) throw new Error('没有找到这场面试记录，可能已被删除。');
+    if (this.current?.id === id) { this.current = null; this.publish(); }
+    this.emit('event', { type: 'session-deleted', id });
+    return { id, deleted: true };
   }
   async start(options) {
     if (this.review.busy || this.busy || (this.current && this.current.status !== 'completed')) throw new Error('已有进行中的面试。');

@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const DEFAULTS = { role: '软件开发工程师', company: '', department: '', projectPath: '', personalContext: '', stylePrompt: '', jobDescription: '', sourceThreadId: '', sourceThreadName: '', difficulty: '标准', duration: 20, autoSend: true, silenceMs: 3200, voiceName: 'Microsoft Huihui Desktop', speechRate: 0, speakEnabled: true };
+const DEFAULTS = { role: '软件开发工程师', company: '', department: '', projectPath: '', personalContext: '', stylePrompt: '', jobDescription: '', sourceThreadId: '', sourceThreadName: '', difficulty: '标准', duration: 20, voiceName: 'Microsoft Huihui Desktop', speechRate: 0, speakEnabled: true };
 class Store {
   constructor(directory) { this.directory = directory; fs.mkdirSync(path.join(directory, 'sessions'), { recursive: true }); }
   read(name, fallback) { try { return JSON.parse(fs.readFileSync(path.join(this.directory, name), 'utf8')); } catch { return fallback; } }
@@ -9,21 +9,32 @@ class Store {
     const target = path.join(this.directory, name); const temporary = `${target}.${randomUUID()}.tmp`;
     fs.writeFileSync(temporary, JSON.stringify(value, null, 2), 'utf8'); fs.renameSync(temporary, target);
   }
-  settings() { return { ...DEFAULTS, ...this.read('settings.json', {}) }; }
+  settings() {
+    const saved = this.read('settings.json', {}) || {};
+    return Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, Object.hasOwn(saved, key) ? saved[key] : value]));
+  }
   saveSettings(value) {
     const previous = this.settings();
     const allowed = Object.fromEntries(Object.keys(DEFAULTS).filter(key => key in value).map(key => [key, value[key]]));
     const next = { ...previous, ...allowed };
     next.role = String(next.role || '软件开发工程师').slice(0, 120);
     next.duration = Math.max(5, Math.min(120, Number(next.duration) || 20));
-    next.silenceMs = Math.max(2000, Math.min(10000, Number(next.silenceMs) || 3200));
     next.speechRate = Math.max(-5, Math.min(5, Number(next.speechRate) || 0));
     for (const key of ['company','department','projectPath','personalContext','stylePrompt','jobDescription','sourceThreadId','sourceThreadName']) next[key] = String(next[key] || '').slice(0, key.endsWith('Context') || key === 'jobDescription' || key === 'stylePrompt' ? 20000 : 2000);
-    for (const key of ['autoSend','speakEnabled']) next[key] = Boolean(next[key]);
+    next.speakEnabled = Boolean(next.speakEnabled);
     this.write('settings.json', next); return next;
   }
-  saveSession(session) { this.write(path.join('sessions', `${session.id}.json`), session); }
-  session(id) { if (!/^[\w-]+$/.test(id)) throw new Error('无效的面试编号。'); return this.read(path.join('sessions', `${id}.json`), null); }
+  sessionFile(id) {
+    if (typeof id !== 'string' || !/^[\w-]+$/.test(id)) throw new Error('无效的面试编号。');
+    return path.join('sessions', id + '.json');
+  }
+  saveSession(session) { this.write(this.sessionFile(session.id), session); }
+  session(id) { return this.read(this.sessionFile(id), null); }
+  deleteSession(id) {
+    const target = path.join(this.directory, this.sessionFile(id));
+    try { fs.unlinkSync(target); return true; }
+    catch (error) { if (error.code === 'ENOENT') return false; throw new Error('删除失败，请确认记录文件未被占用且有写入权限后重试。', { cause: error }); }
+  }
   sessions() {
     return fs.readdirSync(path.join(this.directory, 'sessions')).filter(name => /^[\w-]+\.json$/.test(name))
       .map(name => this.read(path.join('sessions', name), null)).filter(Boolean)

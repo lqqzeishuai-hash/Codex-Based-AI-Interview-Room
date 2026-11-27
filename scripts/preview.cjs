@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { InterviewController } = require('../src/core/controller.cjs');
-const { NativeSpeech } = require('../src/core/speech.cjs');
+const { NativeSpeech, publicSpeechActions, maxSpeechCommandLength } = require('../src/core/speech.cjs');
 const renderer = path.resolve(__dirname, '../src/renderer');
 const controller = new InterviewController({ dataDirectory: process.env.AI_INTERVIEW_DATA_DIR || path.join(os.tmpdir(), 'ai-interview-preview') });
 const speech = new NativeSpeech();
@@ -20,13 +20,16 @@ const server = http.createServer(async (request, response) => {
   }
   if (url.pathname === '/api' && request.method === 'POST') {
     try {
-      let body = ''; for await (const chunk of request) { body += chunk; if (body.length > 100000) throw new Error('请求过大。'); }
+      request.setEncoding('utf8');
+      let body = '';
+      for await (const chunk of request) { body += chunk; if (body.length > maxSpeechCommandLength) throw new Error('请求过大。'); }
       const { method, params = {} } = JSON.parse(body);
+      if (method !== 'speech/transcribe' && body.length > 100000) throw new Error('请求过大。');
       let value;
       if (method === 'project/pick') value = null;
       else if (method === 'window/mini') value = { enabled: Boolean(params.enabled), preview: true };
       else if (method === 'speech/capabilities') value = await speech.start();
-      else if (method.startsWith('speech/') && ['listen','stop-listening','speak','stop-speaking'].includes(method.slice(7))) value = await speech.command(method.slice(7), params);
+      else if (method.startsWith('speech/') && publicSpeechActions.has(method.slice(7))) value = await speech.command(method.slice(7), params);
       else value = await controller.invoke(method, params);
       response.writeHead(200, { 'Content-Type': 'application/json' }); response.end(JSON.stringify({ value }));
     } catch (error) { response.writeHead(400, { 'Content-Type': 'application/json' }); response.end(JSON.stringify({ error: error.message })); } return;

@@ -1,6 +1,6 @@
 {
   "name": "codex-interview-studio",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "基于 Codex Agent 的桌面语音面试室",
   "main": "src/main.cjs",
   "private": true,

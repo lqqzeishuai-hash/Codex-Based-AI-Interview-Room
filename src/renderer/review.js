@@ -69,4 +69,7 @@ $('coach-question').addEventListener('change',()=>{reviewUI.selected=$('coach-qu
 $('coach-form').addEventListener('submit',askReview);
 $('coach-input').addEventListener('input',()=>{if(reviewUI.session)reviewUI.drafts.set(reviewUI.session.id,$('coach-input').value);renderQuestionReview();});
 $('coach-input').addEventListener('keydown',event=>{if(event.ctrlKey&&event.key==='Enter'){event.preventDefault();if(!$('coach-send').disabled)$('coach-form').requestSubmit();}});
-api.onEvent(event=>{if(event.type==='review-state'){state.reviewBusy=event.reviewBusy;receiveReview(event.session);render();}else if(event.type==='state'){state.reviewBusy=event.reviewBusy;if(state.view==='review')renderQuestionReview();}});
+api.onEvent(event=>{if(event.type==='session-deleted'){
+ reviewUI.drafts.delete(event.id);
+ if(reviewUI.session?.id===event.id){reviewUI.request++;reviewUI.session=null;reviewUI.pairs=[];reviewUI.selected='';reviewUI.loading=false;$('coach-input').value='';renderQuestionReview();}
+}else if(event.type==='review-state'){state.reviewBusy=event.reviewBusy;receiveReview(event.session);render();}else if(event.type==='state'){state.reviewBusy=event.reviewBusy;if(state.view==='review')renderQuestionReview();}});

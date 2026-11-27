@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, session, screen } = require('electr
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { InterviewController } = require('./core/controller.cjs');
-const { NativeSpeech } = require('./core/speech.cjs');
+const { NativeSpeech, publicSpeechActions } = require('./core/speech.cjs');
 let window, controller, speech;
 let normalBounds = null;
 let miniMode = false;
@@ -22,9 +22,9 @@ else {
     const rendererUrl = require('node:url').pathToFileURL(rendererPath).href;
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.webContents.on('will-navigate', (event, url) => { if (url !== rendererUrl) event.preventDefault(); });
-    const canUseCamera = (contents, permission) => contents === window.webContents && (permission === 'media' || permission === 'camera') && contents.getURL() === rendererUrl;
-    session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => callback(canUseCamera(contents, permission)));
-    session.defaultSession.setPermissionCheckHandler((contents, permission) => canUseCamera(contents, permission));
+    const canUseMedia = (contents, permission) => contents === window.webContents && (permission === 'media' || permission === 'camera' || permission === 'microphone') && contents.getURL() === rendererUrl;
+    session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => callback(canUseMedia(contents, permission)));
+    session.defaultSession.setPermissionCheckHandler((contents, permission) => canUseMedia(contents, permission));
     const setMiniMode = enabled => {
       if (!window || window.isDestroyed()) return { enabled: false };
       const next = Boolean(enabled);
@@ -66,7 +66,7 @@ else {
       if (method === 'speech/capabilities') return speech.start();
       if (method.startsWith('speech/')) {
         const action = method.slice(7);
-        if (!['listen','stop-listening','speak','stop-speaking'].includes(action)) throw new Error('无效的语音操作。');
+        if (!publicSpeechActions.has(action)) throw new Error('无效的语音操作。');
         return speech.command(action, params);
       }
       return controller.invoke(method, params);
